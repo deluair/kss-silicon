@@ -1,0 +1,46 @@
+{
+  "dataset": "LeaveOutTwoWay Veneto Matched Employer-Employee Sample (1999 & 2001)",
+  "source_repository": "https://github.com/rsaggio87/LeaveOutTwoWay",
+  "source_url": "https://raw.githubusercontent.com/rsaggio87/LeaveOutTwoWay/master/data/test.csv",
+  "schema": {
+    "csv_columns": [
+      "col1: worker_id (int)",
+      "col2: firm_id (int)",
+      "col3: year (1999 or 2001)",
+      "col4: y (log daily wage, float64)",
+      "col5-col10: auxiliary polynomial/year covariates from LeaveOutTwoWay vignette"
+    ],
+    "binary_format": {
+      "magic": "KSS1\\0\\0\\0\\0 (0x000000003153534B)",
+      "header_bytes": 32,
+      "layout": "u64 magic, u64 N, u64 W, u64 F; u32 worker_id[N] (16B aligned); u32 firm_id[N] (16B aligned); f64 y[N]"
+    }
+  },
+  "counts": {
+    "raw_observations": 71614,
+    "raw_workers": 35807,
+    "raw_firms": 5301,
+    "raw_unique_matches": 44050,
+    "raw_movers": 8243,
+    "raw_stayers": 27564,
+    "years": [
+      1999,
+      2001
+    ]
+  },
+  "files": {
+    "data/kss_test.csv": {
+      "bytes": 4156928,
+      "sha256": "93e57a413a8cfccdcb043c5d793105a67b2dc9ebd27d5d3a4f1800abf89a2241"
+    },
+    "data/kss_veneto.bin": {
+      "bytes": 1145872,
+      "sha256": "ee5e00efeb0a8e846dc09a5574ecefb7a3e5a852288793433503a4165373480e"
+    }
+  },
+  "citations": [
+    "Abowd, J. M., Kramarz, F., & Margolis, D. N. (1999). High Wage Workers and High Wage Firms. Econometrica, 67(2), 251-333.",
+    "Andrews, M. J., Gill, L., Schank, T., & Upward, R. (2008). High wage workers and low wage firms: negative assortative matching or limited mobility bias? Journal of the Royal Statistical Society: Series A, 171(3), 673-697.",
+    "Kline, P., Saggio, R., & Solvsten, M. (2020). Leave-Out Estimation of Variance Components. Econometrica, 88(5), 1859-1898."
+  ]
+}
