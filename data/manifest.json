@@ -1,14 +1,15 @@
 {
-  "dataset": "LeaveOutTwoWay Veneto Matched Employer-Employee Sample (1999 & 2001)",
+  "dataset": "LeaveOutTwoWay Official Matched Worker-Firm Test Panel (data/test.csv, 1999 & 2001)",
   "source_repository": "https://github.com/rsaggio87/LeaveOutTwoWay",
   "source_url": "https://raw.githubusercontent.com/rsaggio87/LeaveOutTwoWay/master/data/test.csv",
+  "vignette_reference": "https://github.com/rsaggio87/LeaveOutTwoWay/blob/master/doc/VIGNETTE.tex",
   "schema": {
     "csv_columns": [
       "col1: worker_id (int)",
       "col2: firm_id (int)",
       "col3: year (1999 or 2001)",
-      "col4: y (log daily wage, float64)",
-      "col5-col10: auxiliary polynomial/year covariates from LeaveOutTwoWay vignette"
+      "col4: y (log wage, float64)",
+      "col5-col10: auxiliary covariates from LeaveOutTwoWay vignette"
     ],
     "binary_format": {
       "magic": "KSS1\\0\\0\\0\\0 (0x000000003153534B)",

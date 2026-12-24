@@ -1,15 +1,16 @@
 /*
- * Matched-algorithm clang -O3 -mcpu=native C baseline for kss-silicon:
+ * 1x4 Strict-IEEE clang -O3 -mcpu=native C baseline for kss-silicon:
  *   - Phase 1: Union-Find largest bipartite connected component
  *   - Phase 2: Iterative Tarjan articulation-point mover pruning (LOO connected set)
  *   - Phase 3: Sparse CSR Schur-complement firm Laplacian + Jacobi-PCG AKM solver
  *   - Phase 4: Exact KSS (2020) via 2-pass Reverse-BFS ordering, envelope-tracked
  *              Cholesky L0 = C*C', zero-skip triangular inverse U = C^-1,
- *              symmetric inverse Q = U'*U, exact per-observation leverages P_ii,
- *              and exact bias-corrected Var_KSS(psi), Var_KSS(alpha), Cov_KSS(alpha, psi).
+ *              symmetric inverse Q = W*W' (1x4 scalar FMA loop under strict IEEE-754),
+ *              exact per-observation leverages P_ii, and exact bias-corrected
+ *              Var_KSS(psi), Var_KSS(alpha), Cov_KSS(alpha, psi).
  *
  * Uses the exact same KSS1 binary input format and cntvct_el0 hardware timer
- * as dist/kss_arm64.
+ * (with POSIX clock_gettime(CLOCK_MONOTONIC) fallback on non-AArch64 builds).
  */
 
 #include <fcntl.h>
@@ -23,7 +24,9 @@
 #include <unistd.h>
 
 #define KSS_MAGIC 0x000000003153534BULL
+#define KSS_MAX_DIM 0x0FFFFFFFULL
 
+#if defined(__aarch64__)
 static inline uint64_t read_cntvct(void) {
     uint64_t v;
     __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v));
@@ -35,6 +38,18 @@ static inline uint64_t read_cntfrq(void) {
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(v));
     return v;
 }
+#else
+#include <time.h>
+static inline uint64_t read_cntvct(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static inline uint64_t read_cntfrq(void) {
+    return 1000000000ULL;
+}
+#endif
 
 static uint32_t uf_find(uint32_t *parent, uint32_t x) {
     uint32_t r = x;
@@ -161,15 +176,33 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Bad magic\n");
         return 2;
     }
+    if (hdr[1] == 0 || hdr[2] == 0 || hdr[3] == 0 ||
+        hdr[1] > KSS_MAX_DIM || hdr[2] > KSS_MAX_DIM || hdr[3] > KSS_MAX_DIM) {
+        fprintf(stderr, "Invalid dimensions in header\n");
+        return 2;
+    }
     uint32_t N_raw = (uint32_t)hdr[1];
     uint32_t W_raw = (uint32_t)hdr[2];
     uint32_t F_raw = (uint32_t)hdr[3];
 
     size_t w_bytes = ((size_t)N_raw * 4 + 15) & ~(size_t)15;
     size_t f_bytes = ((size_t)N_raw * 4 + 15) & ~(size_t)15;
+    size_t y_bytes = (size_t)N_raw * sizeof(double);
+    size_t req_bytes = 32 + w_bytes + f_bytes + y_bytes;
+    if ((size_t)st.st_size < req_bytes) {
+        fprintf(stderr, "Truncated KSS1 file\n");
+        return 2;
+    }
     const uint32_t *w_in = (const uint32_t *)(raw + 32);
     const uint32_t *f_in = (const uint32_t *)(raw + 32 + w_bytes);
     const double *y_in = (const double *)(raw + 32 + w_bytes + f_bytes);
+
+    for (uint32_t k = 0; k < N_raw; k++) {
+        if (w_in[k] >= W_raw || f_in[k] >= F_raw || !isfinite(y_in[k])) {
+            fprintf(stderr, "Out-of-bounds ID or non-finite y at obs %u\n", k);
+            return 2;
+        }
+    }
 
     uint64_t t_start = read_cntvct();
     uint64_t freq = read_cntfrq();
@@ -182,6 +215,7 @@ int main(int argc, char **argv) {
     p.w = (uint32_t *)malloc((size_t)N_raw * sizeof(uint32_t));
     p.f = (uint32_t *)malloc((size_t)N_raw * sizeof(uint32_t));
     p.y = (double *)malloc((size_t)N_raw * sizeof(double));
+    if (!p.w || !p.f || !p.y) return 3;
     memcpy(p.w, w_in, (size_t)N_raw * sizeof(uint32_t));
     memcpy(p.f, f_in, (size_t)N_raw * sizeof(uint32_t));
     memcpy(p.y, y_in, (size_t)N_raw * sizeof(double));
@@ -192,10 +226,15 @@ int main(int argc, char **argv) {
     uint32_t *comp_cnt = (uint32_t *)malloc((size_t)max_nv * sizeof(uint32_t));
     int32_t *w_map = (int32_t *)malloc((size_t)W_raw * sizeof(int32_t));
     int32_t *f_map = (int32_t *)malloc((size_t)F_raw * sizeof(int32_t));
+    if (!uf_parent || !uf_sz || !comp_cnt || !w_map || !f_map) return 3;
 
     // Phase 1: Largest Connected Component
     extract_largest_cc(&p, uf_parent, uf_sz, comp_cnt, w_map, f_map);
     uint32_t N_cc = p.N, W_cc = p.W, F_cc = p.F;
+    if (N_cc < 2 || W_cc == 0 || F_cc < 2) {
+        fprintf(stderr, "Degenerate connected component (N=%u, W=%u, F=%u)\n", N_cc, W_cc, F_cc);
+        return 6;
+    }
 
     // Phase 2: Iterative Tarjan Articulation-Point Pruning (LOO Connected Set)
     uint32_t *w_off = (uint32_t *)malloc((size_t)(W_cc + 1) * sizeof(uint32_t));
@@ -375,9 +414,17 @@ int main(int argc, char **argv) {
         p.W = newW;
         p.F = newF;
         extract_largest_cc(&p, uf_parent, uf_sz, comp_cnt, w_map, f_map);
+        if (p.N < 2 || p.W == 0 || p.F < 2) {
+            fprintf(stderr, "Degenerate LOO set after pruning (N=%u, W=%u, F=%u)\n", p.N, p.W, p.F);
+            return 6;
+        }
     }
 
     uint32_t N = p.N, W = p.W, F = p.F;
+    if (N < 2 || W == 0 || F < 2) {
+        fprintf(stderr, "Degenerate LOO set (N=%u, W=%u, F=%u)\n", N, W, F);
+        return 6;
+    }
     uint32_t F0 = F - 1;
     uint32_t ld = (F0 + 3U) & ~3U;  // multiple of 4 doubles (32B aligned)
 
@@ -435,6 +482,10 @@ int main(int argc, char **argv) {
     uint32_t pos = 0;
     for (uint32_t i = 0; i < F0; i++) {
         const double *row = L0 + (size_t)i * ld;
+        if (!(row[i] > 1e-14)) {
+            fprintf(stderr, "Non-positive Schur Laplacian diagonal at firm %u\n", i);
+            return 6;
+        }
         inv_diag[i] = 1.0 / row[i];
         for (uint32_t j = 0; j < F0; j++) {
             if (row[j] != 0.0) {
@@ -462,12 +513,19 @@ int main(int argc, char **argv) {
         p_vec[i] = zi;
         rz += ri * zi;
     }
+    if (!isfinite(r0_norm2) || !isfinite(rz)) return 6;
     double tol2 = 1e-26 * r0_norm2;
     uint32_t pcg_iters = 0;
-    for (uint32_t it = 0; it < 5000; it++) {
+    int pcg_converged = 0;
+    for (uint32_t it = 0; it <= 5000; it++) {
         double r_norm2 = 0.0;
         for (uint32_t i = 0; i < F0; i++) r_norm2 += r_vec[i] * r_vec[i];
-        if (r_norm2 <= tol2) break;
+        if (!isfinite(r_norm2)) return 6;
+        if (r_norm2 <= tol2) {
+            pcg_converged = 1;
+            break;
+        }
+        if (it == 5000) break;
         pcg_iters++;
 
         double pAp = 0.0;
@@ -480,6 +538,7 @@ int main(int argc, char **argv) {
             ap_vec[i] = s;
             pAp += p_vec[i] * s;
         }
+        if (!(pAp > 0.0) || !(rz > 0.0)) return 6;
         double alpha_cg = rz / pAp;
         double rz_new = 0.0;
         for (uint32_t i = 0; i < F0; i++) {
@@ -490,11 +549,16 @@ int main(int argc, char **argv) {
             z_vec[i] = zi;
             rz_new += ri * zi;
         }
+        if (!isfinite(rz_new)) return 6;
         double beta_cg = rz_new / rz;
         for (uint32_t i = 0; i < F0; i++) {
             p_vec[i] = z_vec[i] + beta_cg * p_vec[i];
         }
         rz = rz_new;
+    }
+    if (!pcg_converged) {
+        fprintf(stderr, "Jacobi-PCG did not converge within 5000 iterations\n");
+        return 6;
     }
     psi[F0] = 0.0;
 
@@ -540,8 +604,10 @@ int main(int argc, char **argv) {
     double var_alpha_pi = ss_pe / dof;
     double var_psi_pi = ss_fe / dof;
     double cov_ap_pi = ss_ap / dof;
-    double corr_ap_pi = cov_ap_pi / sqrt(var_alpha_pi * var_psi_pi);
-    double r2_akm = 1.0 - ss_e / ss_y;
+    double corr_ap_pi = (var_alpha_pi > 0.0 && var_psi_pi > 0.0)
+                        ? (cov_ap_pi / sqrt(var_alpha_pi * var_psi_pi))
+                        : NAN;
+    double r2_akm = (ss_y > 0.0) ? (1.0 - ss_e / ss_y) : NAN;
 
     // Phase 4a: 2-pass Reverse-BFS ordering of L0 to minimize Cholesky fill-in
     uint8_t *vis = (uint8_t *)malloc((size_t)F0);
@@ -595,7 +661,12 @@ int main(int argc, char **argv) {
         }
         double diag_s = 0.0;
         for (uint32_t k = fi_nz; k < i; k++) diag_s += ci[k] * ci[k];
-        ci[i] = sqrt(ci[i] - diag_s);
+        double piv = ci[i] - diag_s;
+        if (!(piv > 1e-14)) {
+            fprintf(stderr, "Non-positive Cholesky pivot at row %u\n", i);
+            return 6;
+        }
+        ci[i] = sqrt(piv);
     }
 
     // Phase 4c: Lower-triangular inverse U = C^-1 with exact zero-skip!
@@ -699,6 +770,7 @@ int main(int argc, char **argv) {
             double b_pe_val = inv_tw - invN;
             if (p_val < pii_min) pii_min = p_val;
             if (p_val > pii_max) pii_max = p_val;
+            if (!(1.0 - p_val > 1e-12)) return 6;
             double denom_inv = 1.0 / (1.0 - p_val);
             for (uint32_t idx = s; idx < e; idx++) {
                 uint32_t k = w_obs[idx];
@@ -736,6 +808,7 @@ int main(int argc, char **argv) {
             Pii[k1] = p_val;
             pii_sum += 2.0 * p_val;
 
+            if (!(1.0 - p_val > 1e-12)) return 6;
             double denom_inv = 1.0 / (1.0 - p_val);
             double sig0 = p.y[k0] * resid[k0] * denom_inv;
             double sig1 = p.y[k1] * resid[k1] * denom_inv;
@@ -785,6 +858,7 @@ int main(int argc, char **argv) {
                 Pii[k] = p_val;
                 pii_sum += p_val;
 
+                if (!(1.0 - p_val > 1e-12)) return 6;
                 double sig2 = p.y[k] * resid[k] / (1.0 - p_val);
                 bias_fe += b_fe * sig2;
                 bias_cov += b_cov * sig2;
@@ -796,7 +870,9 @@ int main(int argc, char **argv) {
     double var_psi_kss = var_psi_pi - bias_fe / dof;
     double cov_ap_kss = cov_ap_pi - bias_cov / dof;
     double var_alpha_kss = var_alpha_pi - bias_pe / dof;
-    double corr_ap_kss = cov_ap_kss / sqrt(var_alpha_kss * var_psi_kss);
+    double corr_ap_kss = (var_alpha_kss > 0.0 && var_psi_kss > 0.0)
+                         ? (cov_ap_kss / sqrt(var_alpha_kss * var_psi_kss))
+                         : NAN;
 
     uint64_t t_end = read_cntvct();
     double compute_ms = (double)(t_end - t_start) * 1000.0 / (double)freq;

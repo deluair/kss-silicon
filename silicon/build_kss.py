@@ -129,6 +129,7 @@ S_PII_MIN = 656
 S_PII_MAX = 664
 S_PII_SUM = 672
 S_COMPUTE_MS = 680
+S_FILE_SIZE = 688
 
 # Helper to load/store 64-bit integer from state block (x28)
 def ld_s(asm: Arm64Asm, rt: int, off: int) -> None:
@@ -202,11 +203,41 @@ def emit_print_f64_17_subroutine(asm: Arm64Asm) -> None:
     asm.add_f64_const("_f17_1e_15", 1e-15)
     asm.add_f64_const("_f17_half", 0.5)
     asm.add_rodata("_f17_zero_str", b"0.0000000000000000e+00", align=4)
+    asm.add_rodata("_f17_nan_str", b"nan", align=4)
+    asm.add_rodata("_f17_inf_str", b"inf", align=4)
+    asm.add_rodata("_f17_ninf_str", b"-inf", align=4)
 
     asm.label("_print_f64_17")
     asm.stp_pre(FP, LR, SP, -16)
     asm.sub_imm(SP, SP, 64)
 
+    # Guard IEEE-754 NaN / +Inf / -Inf (exponent == 0x7FF) so scaling loops can NEVER hang
+    asm.fmov_x_d(9, 0)
+    asm.ubfx(10, 9, 52, 11)
+    asm.cmp_imm(10, 0x7FF)
+    asm.b_cond("ne", "_f17_finite")
+    asm.lsl_imm(11, 9, 12)  # mantissa bits; zero iff +/-Inf
+    asm.cbz(11, "_f17_is_inf")
+    asm.adr(1, "_f17_nan_str")
+    asm.movz(2, 3)
+    asm.b("_f17_special_write")
+    asm.label("_f17_is_inf")
+    asm.tbnz(9, 63, "_f17_is_ninf")
+    asm.adr(1, "_f17_inf_str")
+    asm.movz(2, 3)
+    asm.b("_f17_special_write")
+    asm.label("_f17_is_ninf")
+    asm.adr(1, "_f17_ninf_str")
+    asm.movz(2, 4)
+    asm.label("_f17_special_write")
+    asm.movz(0, 1)
+    asm.movz(16, SYS_WRITE)
+    asm.svc(0x80)
+    asm.add_imm(SP, SP, 64)
+    asm.ldp_post(FP, LR, SP, 16)
+    asm.ret()
+
+    asm.label("_f17_finite")
     # Check exact zero
     asm.fcmp_d_zero(0)
     asm.b_cond("ne", "_f17_nonzero")
@@ -1091,7 +1122,19 @@ def emit_tarjan_loo_subroutine(asm: Arm64Asm) -> None:
     st_s(asm, 1, S_W)
     st_s(asm, 2, S_F)
     asm.bl("_extract_cc")
+    # Guard against empty or single-firm LOO graph after pruning
+    ld_s(asm, 0, S_N)
+    asm.cmp_imm(0, 2)
+    asm.b_cond("lo", "_tloo_degen")
+    ld_s(asm, 0, S_W)
+    asm.cbz(0, "_tloo_degen")
+    ld_s(asm, 0, S_F)
+    asm.cmp_imm(0, 2)
+    asm.b_cond("lo", "_tloo_degen")
     asm.b("_tloo_outer")
+
+    asm.label("_tloo_degen")
+    emit_exit(asm, 6)
 
     asm.label("_tloo_finished")
     asm.ldp_post(25, 26, SP, 16)
@@ -1184,6 +1227,8 @@ def emit_phase3_akm_pcg_subroutine(asm: Arm64Asm) -> None:
     """
     asm.add_f64_const("_c_one", 1.0)
     asm.add_f64_const("_c_tol2", 1e-26)
+    asm.add_f64_const("_c_eps_piv", 1e-14)
+    asm.add_u64_const("_c_qnan", 0x7FF8000000000000)
 
     asm.label("_phase3_akm")
     asm.stp_pre(FP, LR, SP, -16)
@@ -1324,8 +1369,11 @@ def emit_phase3_akm_pcg_subroutine(asm: Arm64Asm) -> None:
     asm.str_w_reg_lsl2(0, 14, 9)  # csr_row[i] = nnz
     asm.mul(1, 9, 22)
     asm.add(1, 23, 1, shift_lsl=3)  # row = L0 + i*ld*8
-    # inv_diag[i] = 1.0 / row[i]
+    # inv_diag[i] = 1.0 / row[i] (require positive pivot > 1e-14)
     asm.ldr_d_reg_lsl3(0, 1, 9)
+    asm.ldr_d_lit(1, "_c_eps_piv")
+    asm.fcmp_d(0, 1)
+    asm.b_cond("le", "_p3_fail")
     asm.fdiv_d(0, 3, 0)
     asm.str_d_reg_lsl3(0, 17, 9)
     asm.movz(10, 0)  # j
@@ -1382,6 +1430,10 @@ def emit_phase3_akm_pcg_subroutine(asm: Arm64Asm) -> None:
     asm.label("_pcg_init_done")
     asm.faddp_d(8, 8)  # d8 = r0_norm2
     asm.faddp_d(9, 9)  # d9 = rz
+    asm.fcmp_d(8, 8)
+    asm.b_cond("vs", "_p3_fail")
+    asm.fcmp_d(9, 9)
+    asm.b_cond("vs", "_p3_fail")
     asm.ldr_d_lit(10, "_c_tol2")
     asm.fmul_d(10, 8, 10)  # d10 = tol2 = 1e-26 * r0_norm2
 
@@ -1391,8 +1443,6 @@ def emit_phase3_akm_pcg_subroutine(asm: Arm64Asm) -> None:
 
     # Main PCG loop: x10=r, x11=z, x12=p, x13=psi, x14=csr_row, x15=csr_col, x16=csr_val, x17=inv_diag, x23=ap
     asm.label("_pcg_loop")
-    asm.cmp(24, 25)
-    asm.b_cond("hs", "_pcg_done")
 
     # r_norm2 = dot(r, r) via 128-bit NEON
     asm.eor_v16b(11, 11, 11)
@@ -1409,8 +1459,11 @@ def emit_phase3_akm_pcg_subroutine(asm: Arm64Asm) -> None:
     asm.label("_pcg_rn2_d")
     asm.fadd_2d(11, 11, 12)
     asm.faddp_d(11, 11)
-    asm.fcmp_d(11, 10)  # r_norm2 <= tol2
-    asm.b_cond("le", "_pcg_done")
+    asm.fcmp_d(11, 10)  # r_norm2 <= tol2 (strictly ordered!)
+    asm.b_cond("vs", "_p3_fail")
+    asm.b_cond("ls", "_pcg_done")
+    asm.cmp(24, 25)  # non-convergence at maxiter -> exit 6
+    asm.b_cond("hs", "_p3_fail")
 
     asm.add_imm(24, 24, 1)  # pcg_iters++
 
@@ -1442,6 +1495,10 @@ def emit_phase3_akm_pcg_subroutine(asm: Arm64Asm) -> None:
 
     # Fused 128-bit NEON update: psi += a*p; r -= a*ap; z = inv_diag*r; rz_new = dot(r, z)
     asm.label("_pcg_upd")
+    asm.fcmp_d_zero(13)  # guard pAp > 0 (breakdown/indefinite)
+    asm.b_cond("le", "_p3_fail")
+    asm.fcmp_d_zero(9)  # guard rz > 0
+    asm.b_cond("le", "_p3_fail")
     asm.fdiv_d(14, 9, 13)  # d14 = alpha_cg = rz / pAp
     asm.dup_2d_elem0(14, 14)  # v14.2d = {alpha_cg, alpha_cg}
     asm.eor_v16b(15, 15, 15)  # v15 = rz_new (2D)
@@ -1472,6 +1529,8 @@ def emit_phase3_akm_pcg_subroutine(asm: Arm64Asm) -> None:
 
     asm.label("_pcg_beta")
     asm.faddp_d(15, 15)  # d15 = rz_new
+    asm.fcmp_d(15, 15)
+    asm.b_cond("vs", "_p3_fail")
     asm.fdiv_d(16, 15, 9)  # d16 = beta_cg = rz_new / rz
     asm.fmov_d(9, 15)  # rz = rz_new
     asm.dup_2d_elem0(16, 16)  # v16.2d = {beta_cg, beta_cg}
@@ -1592,12 +1651,26 @@ def emit_phase3_akm_pcg_subroutine(asm: Arm64Asm) -> None:
     asm.fdiv_d(2, 13, 0)  # var_alpha_pi
     asm.fdiv_d(3, 14, 0)  # var_psi_pi
     asm.fdiv_d(4, 15, 0)  # cov_ap_pi
+    asm.fcmp_d_zero(2)
+    asm.b_cond("le", "_p3_corr_nan")
+    asm.fcmp_d_zero(3)
+    asm.b_cond("le", "_p3_corr_nan")
     asm.fmul_d(5, 2, 3)
     asm.fsqrt_d(5, 5)
     asm.fdiv_d(5, 4, 5)  # corr_ap_pi
+    asm.b("_p3_corr_ok")
+    asm.label("_p3_corr_nan")
+    asm.ldr_d_lit(5, "_c_qnan")
+    asm.label("_p3_corr_ok")
+    asm.fcmp_d_zero(12)
+    asm.b_cond("le", "_p3_r2_nan")
     asm.ldr_d_lit(6, "_c_one")
     asm.fdiv_d(7, 16, 12)
     asm.fsub_d(6, 6, 7)  # r2_akm
+    asm.b("_p3_r2_ok")
+    asm.label("_p3_r2_nan")
+    asm.ldr_d_lit(6, "_c_qnan")
+    asm.label("_p3_r2_ok")
 
     st_sd(asm, 1, S_VAR_Y)
     st_sd(asm, 2, S_VAR_ALPHA_PI)
@@ -1613,6 +1686,9 @@ def emit_phase3_akm_pcg_subroutine(asm: Arm64Asm) -> None:
     asm.ldp_post(FP, LR, SP, 16)
     asm.ret()
 
+    asm.label("_p3_fail")
+    emit_exit(asm, 6)
+
 
 def emit_phase4_kss_neon_subroutine(asm: Arm64Asm) -> None:
     """_phase4_kss_neon():
@@ -1626,6 +1702,8 @@ def emit_phase4_kss_neon_subroutine(asm: Arm64Asm) -> None:
     asm.add_f64_const("_k4_half", 0.5)
     asm.add_f64_const("_k4_qtr", 0.25)
     asm.add_f64_const("_k4_two", 2.0)
+    asm.add_f64_const("_k4_eps_piv", 1e-14)
+    asm.add_f64_const("_k4_eps_1mp", 1e-12)
 
     asm.label("_phase4_kss_neon")
     asm.stp_pre(FP, LR, SP, -16)
@@ -1827,6 +1905,9 @@ def emit_phase4_kss_neon_subroutine(asm: Arm64Asm) -> None:
     asm.label("_chol_dst")
     asm.ldr_d_reg_lsl3(0, 10, 9)
     asm.fsub_d(0, 0, 4)
+    asm.ldr_d_lit(1, "_k4_eps_piv")
+    asm.fcmp_d(0, 1)
+    asm.b_cond("le", "_k4_fail")  # require positive Cholesky pivot > 1e-14
     asm.fsqrt_d(0, 0)
     asm.str_d_reg_lsl3(0, 10, 9)
 
@@ -2223,6 +2304,9 @@ def emit_phase4_kss_neon_subroutine(asm: Arm64Asm) -> None:
     asm.fdiv_d(0, 1, 0)  # d0 = p_val = inv_tw
     asm.fsub_d(2, 0, 14)  # d2 = b_pe_val = inv_tw - invN
     asm.fsub_d(3, 1, 0)
+    asm.ldr_d_lit(4, "_k4_eps_1mp")
+    asm.fcmp_d(3, 4)
+    asm.b_cond("le", "_k4_fail")  # require 1 - P_ii > 1e-12
     asm.fdiv_d(3, 1, 3)  # d3 = 1 / (1 - p_val)
 
     asm.fcmp_d(0, 19)
@@ -2350,9 +2434,12 @@ def emit_phase4_kss_neon_subroutine(asm: Arm64Asm) -> None:
     asm.fadd_d(21, 21, 6)
     asm.fadd_d(21, 21, 6)
 
-    # sig0, sig1
+    # sig0, sig1 (require 1 - P_ii > 1e-12)
     asm.ldr_d_lit(0, "_k4_one")
     asm.fsub_d(1, 0, 6)
+    asm.ldr_d_lit(2, "_k4_eps_1mp")
+    asm.fcmp_d(1, 2)
+    asm.b_cond("le", "_k4_fail")
     asm.fdiv_d(1, 0, 1)  # d1 = 1 / (1 - p_val)
     asm.ldr_d_reg_lsl3(2, 16, 3)
     asm.ldr_d_reg_lsl3(3, 17, 3)
@@ -2529,6 +2616,9 @@ def emit_phase4_kss_neon_subroutine(asm: Arm64Asm) -> None:
 
     asm.ldr_d_lit(3, "_k4_one")
     asm.fsub_d(3, 3, 12)
+    asm.ldr_d_lit(4, "_k4_eps_1mp")
+    asm.fcmp_d(3, 4)
+    asm.b_cond("le", "_k4_fail")  # require 1 - P_ii > 1e-12
     asm.ldr_d_reg_lsl3(4, 16, 6)
     asm.ldr_d_reg_lsl3(5, 17, 6)
     asm.fmul_d(4, 4, 5)
@@ -2569,9 +2659,18 @@ def emit_phase4_kss_neon_subroutine(asm: Arm64Asm) -> None:
     asm.fsub_d(5, 5, 6)  # var_alpha_kss
     st_sd(asm, 5, S_VAR_ALPHA_KSS)
 
+    # Guard corr_ap_kss when either KSS variance estimate is <= 0 (economically valid!)
+    asm.fcmp_d_zero(5)
+    asm.b_cond("le", "_k4_corr_nan")
+    asm.fcmp_d_zero(1)
+    asm.b_cond("le", "_k4_corr_nan")
     asm.fmul_d(7, 5, 1)
     asm.fsqrt_d(7, 7)
     asm.fdiv_d(7, 3, 7)  # corr_ap_kss
+    asm.b("_k4_corr_ok")
+    asm.label("_k4_corr_nan")
+    asm.ldr_d_lit(7, "_c_qnan")
+    asm.label("_k4_corr_ok")
     st_sd(asm, 7, S_CORR_AP_KSS)
 
     st_sd(asm, 19, S_PII_MIN)
@@ -2584,6 +2683,9 @@ def emit_phase4_kss_neon_subroutine(asm: Arm64Asm) -> None:
     asm.ldp_post(19, 20, SP, 16)
     asm.ldp_post(FP, LR, SP, 16)
     asm.ret()
+
+    asm.label("_k4_fail")
+    emit_exit(asm, 6)
 
 
 def build_kss_binary(out_path: pathlib.Path) -> dict:
@@ -2612,6 +2714,7 @@ def build_kss_binary(out_path: pathlib.Path) -> dict:
     asm.movz(1, 32)
     asm.bl("_open_mmap_ro")
     st_s(asm, 0, S_RAW)
+    st_s(asm, 1, S_FILE_SIZE)
     asm.mov(21, 0)  # raw_ptr
 
     # Verify magic == KSS_MAGIC
@@ -2625,6 +2728,31 @@ def build_kss_binary(out_path: pathlib.Path) -> dict:
     asm.ldr(22, 21, 8)  # N_raw
     asm.ldr(23, 21, 16)  # W_raw
     asm.ldr(24, 21, 24)  # F_raw
+
+    # Overflow-safe bounds checks on N_raw, W_raw, F_raw and mapped file length
+    asm.cbz(22, "_bad_input")
+    asm.cbz(23, "_bad_input")
+    asm.cbz(24, "_bad_input")
+    asm.mov_imm64(2, 0x0FFFFFFF)
+    asm.cmp(22, 2)
+    asm.b_cond("hi", "_bad_input")
+    asm.cmp(23, 2)
+    asm.b_cond("hi", "_bad_input")
+    asm.cmp(24, 2)
+    asm.b_cond("hi", "_bad_input")
+
+    # req_bytes = 32 + 2 * (((N_raw * 4) + 15) & ~15) + N_raw * 8
+    asm.lsl_imm(0, 22, 2)
+    asm.add_imm(0, 0, 15)
+    asm.lsr_imm(0, 0, 4)
+    asm.lsl_imm(0, 0, 4)  # w_bytes_aligned
+    asm.lsl_imm(1, 0, 1)  # 2 * w_bytes_aligned
+    asm.add_imm(1, 1, 32)
+    asm.add(1, 1, 22, shift_lsl=3)  # + N_raw * 8
+    ld_s(asm, 2, S_FILE_SIZE)
+    asm.cmp(2, 1)
+    asm.b_cond("lo", "_bad_input")
+
     st_s(asm, 22, S_N_RAW)
     st_s(asm, 23, S_W_RAW)
     st_s(asm, 24, S_F_RAW)
@@ -2684,10 +2812,18 @@ def build_kss_binary(out_path: pathlib.Path) -> dict:
     asm.cmp(9, 22)
     asm.b_cond("hs", "_run_p1")
     asm.ldr_w_reg_lsl2(7, 1, 9)
+    asm.cmp(7, 23)  # require 0 <= worker_id[i] < W_raw
+    asm.b_cond("hs", "_bad_input")
     asm.str_w_reg_lsl2(7, 4, 9)
     asm.ldr_w_reg_lsl2(7, 2, 9)
+    asm.cmp(7, 24)  # require 0 <= firm_id[i] < F_raw
+    asm.b_cond("hs", "_bad_input")
     asm.str_w_reg_lsl2(7, 5, 9)
     asm.ldr_d_reg_lsl3(0, 3, 9)
+    asm.fmov_x_d(8, 0)
+    asm.ubfx(8, 8, 52, 11)
+    asm.cmp_imm(8, 0x7FF)  # require finite y[i]
+    asm.b_cond("eq", "_bad_input")
     asm.str_d_reg_lsl3(0, 6, 9)
     asm.add_imm(9, 9, 1)
     asm.b("_copy_in")
@@ -2698,6 +2834,11 @@ def build_kss_binary(out_path: pathlib.Path) -> dict:
     ld_s(asm, 22, S_N)  # N_cc
     ld_s(asm, 23, S_W)  # W_cc
     ld_s(asm, 24, S_F)  # F_cc
+    asm.cmp_imm(22, 2)
+    asm.b_cond("lo", "_degen_exit")
+    asm.cbz(23, "_degen_exit")
+    asm.cmp_imm(24, 2)
+    asm.b_cond("lo", "_degen_exit")
     st_s(asm, 22, S_N_CC)
     st_s(asm, 23, S_W_CC)
     st_s(asm, 24, S_F_CC)
@@ -2749,6 +2890,11 @@ def build_kss_binary(out_path: pathlib.Path) -> dict:
     ld_s(asm, 22, S_N)  # N_loo
     ld_s(asm, 23, S_W)  # W_loo
     ld_s(asm, 24, S_F)  # F_loo
+    asm.cmp_imm(22, 2)
+    asm.b_cond("lo", "_degen_exit")
+    asm.cbz(23, "_degen_exit")
+    asm.cmp_imm(24, 2)
+    asm.b_cond("lo", "_degen_exit")
     asm.sub_imm(19, 24, 1)  # F0 = F_loo - 1
     st_s(asm, 19, S_F0)
     asm.add_imm(20, 19, 3)
@@ -2899,6 +3045,12 @@ def build_kss_binary(out_path: pathlib.Path) -> dict:
         emit_write_literal(asm, f"_nl_f{idx}", b"\n")
 
     emit_exit(asm, 0)
+
+    asm.label("_bad_input")
+    emit_exit(asm, 2)
+
+    asm.label("_degen_exit")
+    emit_exit(asm, 6)
 
     # ---------------- Subroutines ----------------
     emit_zero_bytes_subroutine(asm)

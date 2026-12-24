@@ -24,14 +24,23 @@ MAGIC = 0x000000003153534B
 
 def load_kss_bin(path: pathlib.Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, int, int, int]:
     raw = path.read_bytes()
+    if len(raw) < 32:
+        raise ValueError(f"Truncated KSS1 header ({len(raw)} bytes)")
     magic, n, w, f = struct.unpack_from("<QQQQ", raw, 0)
     if magic != MAGIC:
         raise ValueError(f"Invalid KSS1 magic: {magic:#x}")
+    if n == 0 or w == 0 or f == 0 or n > 0x0FFFFFFF or w > 0x0FFFFFFF or f > 0x0FFFFFFF:
+        raise ValueError(f"Invalid KSS1 dimensions: N={n}, W={w}, F={f}")
     w_bytes = (n * 4 + 15) & ~15
     f_bytes = (n * 4 + 15) & ~15
+    req_bytes = 32 + w_bytes + f_bytes + n * 8
+    if len(raw) < req_bytes:
+        raise ValueError(f"Truncated KSS1 payload: {len(raw)} < {req_bytes}")
     worker = np.frombuffer(raw, dtype="<u4", count=n, offset=32).astype(np.int64, copy=True)
     firm = np.frombuffer(raw, dtype="<u4", count=n, offset=32 + w_bytes).astype(np.int64, copy=True)
     y = np.frombuffer(raw, dtype="<f8", count=n, offset=32 + w_bytes + f_bytes).copy()
+    if np.any(worker >= w) or np.any(firm >= f) or not np.all(np.isfinite(y)):
+        raise ValueError("Out-of-bounds worker/firm ID or non-finite y in KSS1 input")
     return worker, firm, y, int(n), int(w), int(f)
 
 
@@ -75,6 +84,8 @@ def run_kss_oracle(path: pathlib.Path, pii_out: pathlib.Path | None = None) -> d
     # Phase 1: Largest bipartite connected component
     w, f, y, W_cc, F_cc = largest_connected_component(w_raw, f_raw, y_raw)
     N_cc = len(y)
+    if N_cc < 2 or W_cc == 0 or F_cc < 2:
+        raise RuntimeError(f"Degenerate connected component (N={N_cc}, W={W_cc}, F={F_cc})")
 
     # Phase 2: Iterative Tarjan articulation-point mover pruning + singleton removal
     loo_iters = 0
@@ -145,9 +156,15 @@ def run_kss_oracle(path: pathlib.Path, pii_out: pathlib.Path | None = None) -> d
             break
         loo_iters += 1
         keep = ~bad_w[w]
+        if not np.any(keep):
+            raise RuntimeError("Empty LOO connected set after pruning")
         w, f, y, W, F = largest_connected_component(w[keep], f[keep], y[keep])
+        if len(y) < 2 or W == 0 or F < 2:
+            raise RuntimeError(f"Degenerate LOO set after pruning (N={len(y)}, W={W}, F={F})")
 
     N = len(y)
+    if N < 2 or W == 0 or F < 2:
+        raise RuntimeError(f"Degenerate LOO set (N={N}, W={W}, F={F})")
     F0 = F - 1
 
     # Phase 3: Sparse Schur-complement Laplacian L0 + Jacobi-PCG AKM solve
@@ -182,8 +199,13 @@ def run_kss_oracle(path: pathlib.Path, pii_out: pathlib.Path | None = None) -> d
     var_psi_pi = float(np.var(fe, ddof=1))
     var_alpha_pi = float(np.var(pe, ddof=1))
     cov_ap_pi = float(np.cov(pe, fe, ddof=1)[0, 1])
-    corr_ap_pi = float(cov_ap_pi / np.sqrt(var_alpha_pi * var_psi_pi))
-    r2_akm = float(1.0 - np.sum(resid * resid) / np.sum((y - np.mean(y)) ** 2))
+    corr_ap_pi = (
+        float(cov_ap_pi / np.sqrt(var_alpha_pi * var_psi_pi))
+        if (var_alpha_pi > 0.0 and var_psi_pi > 0.0)
+        else float("nan")
+    )
+    ss_y_tot = float(np.sum((y - np.mean(y)) ** 2))
+    r2_akm = float(1.0 - np.sum(resid * resid) / ss_y_tot) if ss_y_tot > 0.0 else float("nan")
 
     # Phase 4: Exact KSS (2020) leverages P_ii and bias-corrected variance components via splu
     lu = splu(L0)
@@ -282,11 +304,17 @@ def run_kss_oracle(path: pathlib.Path, pii_out: pathlib.Path | None = None) -> d
     # Unsort Pii back to original LOO observation order
     Pii = np.empty(N, dtype=np.float64)
     Pii[order] = Pii_s
+    if np.any(1.0 - Pii <= 1e-12):
+        raise RuntimeError(f"Leverage P_ii too close to 1.0 (max={float(Pii.max())})")
 
     var_psi_kss = float(var_psi_pi - bias_fe / dof)
     cov_ap_kss = float(cov_ap_pi - bias_cov / dof)
     var_alpha_kss = float(var_alpha_pi - bias_pe / dof)
-    corr_ap_kss = float(cov_ap_kss / np.sqrt(var_alpha_kss * var_psi_kss))
+    corr_ap_kss = (
+        float(cov_ap_kss / np.sqrt(var_alpha_kss * var_psi_kss))
+        if (var_alpha_kss > 0.0 and var_psi_kss > 0.0)
+        else float("nan")
+    )
 
     compute_ms = (time.perf_counter() - t0) * 1000.0
 

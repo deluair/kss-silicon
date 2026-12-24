@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Prepare the official Kline-Saggio-Solvsten (2020) LeaveOutTwoWay bipartite panel.
+"""Prepare the official Kline-Saggio-Solvsten (2020) LeaveOutTwoWay bipartite test panel.
 
-Reads `data/kss_test.csv` (Veneto matched worker-firm log-wage extract, 1999 & 2001,
-from rsaggio87/LeaveOutTwoWay), writes a compact little-endian binary tensor
-`data/kss_veneto.bin` shared identically by the ARM64 NEON binary, the clang -O3 C
-baseline, and the Python scipy.sparse oracle, and emits `data/manifest.json` with
-exact SHA-256 checksums, source provenance, and full academic citations.
+Reads `data/kss_test.csv` (official `data/test.csv` matched worker-firm log-wage test
+panel, 1999 & 2001, from rsaggio87/LeaveOutTwoWay), writes a compact little-endian
+binary tensor `data/kss_veneto.bin` shared identically by the ARM64 NEON binary,
+the clang -O3 C baselines, and the Python scipy.sparse oracle, and emits
+`data/manifest.json` with exact SHA-256 checksums, source provenance, and citations.
 """
 
 from __future__ import annotations
@@ -116,16 +116,17 @@ def main() -> None:
     n_stayers = len(worker_firms) - n_movers
 
     manifest = {
-        "dataset": "LeaveOutTwoWay Veneto Matched Employer-Employee Sample (1999 & 2001)",
+        "dataset": "LeaveOutTwoWay Official Matched Worker-Firm Test Panel (data/test.csv, 1999 & 2001)",
         "source_repository": "https://github.com/rsaggio87/LeaveOutTwoWay",
         "source_url": SOURCE_URL,
+        "vignette_reference": "https://github.com/rsaggio87/LeaveOutTwoWay/blob/master/doc/VIGNETTE.tex",
         "schema": {
             "csv_columns": [
                 "col1: worker_id (int)",
                 "col2: firm_id (int)",
                 "col3: year (1999 or 2001)",
-                "col4: y (log daily wage, float64)",
-                "col5-col10: auxiliary polynomial/year covariates from LeaveOutTwoWay vignette",
+                "col4: y (log wage, float64)",
+                "col5-col10: auxiliary covariates from LeaveOutTwoWay vignette",
             ],
             "binary_format": {
                 "magic": "KSS1\\0\\0\\0\\0 (0x000000003153534B)",
