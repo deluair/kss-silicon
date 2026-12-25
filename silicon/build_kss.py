@@ -162,7 +162,7 @@ def emit_zero_bytes_subroutine(asm: Arm64Asm) -> None:
     Preserves x19-x28, FP, LR. Clobbers x0-x3, v0.
     """
     asm.label("_zero_bytes")
-    asm.eor_v16b(0, 0, 0)
+    asm.movi_2d_zero(0)
     asm.label("_zb_32")
     asm.cmp_imm(1, 32)
     asm.b_cond("lo", "_zb_8")
@@ -1282,7 +1282,7 @@ def emit_phase3_akm_pcg_subroutine(asm: Arm64Asm) -> None:
     asm.fdiv_d(2, 3, 2)  # d2 = inv_tw
 
     # sum_y
-    asm.eor_v16b(4, 4, 4)  # d4 = 0.0
+    asm.movi_2d_zero(4)  # d4 = 0.0
     asm.mov(3, 0)
     asm.label("_p3_sy")
     asm.cmp(3, 1)
@@ -1404,8 +1404,8 @@ def emit_phase3_akm_pcg_subroutine(asm: Arm64Asm) -> None:
     ld_s(asm, 12, S_PVEC)
     ld_s(asm, 13, S_PSI)
     # x24 = rhs, x17 = inv_diag, x22 = ld (multiple of 4, zero-padded!)
-    asm.eor_v16b(8, 8, 8)  # v8 = r0_norm2 (2D)
-    asm.eor_v16b(9, 9, 9)  # v9 = rz (2D)
+    asm.movi_2d_zero(8)  # v8 = r0_norm2 (2D)
+    asm.movi_2d_zero(9)  # v9 = rz (2D)
     asm.movz(9, 0)  # byte offset = 0
     asm.lsl_imm(8, 22, 3)  # ld_bytes = ld * 8
     asm.label("_pcg_init_l")
@@ -1445,8 +1445,8 @@ def emit_phase3_akm_pcg_subroutine(asm: Arm64Asm) -> None:
     asm.label("_pcg_loop")
 
     # r_norm2 = dot(r, r) via 128-bit NEON
-    asm.eor_v16b(11, 11, 11)
-    asm.eor_v16b(12, 12, 12)
+    asm.movi_2d_zero(11)
+    asm.movi_2d_zero(12)
     asm.mov(0, 10)
     asm.add(1, 10, 8)  # r_end (ld is mult of 4 -> mult of 32 bytes!)
     asm.label("_pcg_rn2")
@@ -1468,7 +1468,7 @@ def emit_phase3_akm_pcg_subroutine(asm: Arm64Asm) -> None:
     asm.add_imm(24, 24, 1)  # pcg_iters++
 
     # Sparse CSR SpMV: ap = L0 * p and pAp = dot(p, ap)
-    asm.eor_v16b(13, 13, 13)  # d13 = pAp = 0
+    asm.movi_2d_zero(13)  # d13 = pAp = 0
     asm.movz(0, 0)  # i = 0
     asm.label("_pcg_spmv_i")
     asm.cmp(0, 21)
@@ -1476,7 +1476,7 @@ def emit_phase3_akm_pcg_subroutine(asm: Arm64Asm) -> None:
     asm.ldr_w_reg_lsl2(1, 14, 0)  # rs
     asm.add_imm(2, 0, 1)
     asm.ldr_w_reg_lsl2(2, 14, 2)  # re
-    asm.eor_v16b(0, 0, 0)  # s = 0.0
+    asm.movi_2d_zero(0)  # s = 0.0
     asm.label("_pcg_spmv_j")
     asm.cmp(1, 2)
     asm.b_cond("hs", "_pcg_spmv_store")
@@ -1501,7 +1501,7 @@ def emit_phase3_akm_pcg_subroutine(asm: Arm64Asm) -> None:
     asm.b_cond("le", "_p3_fail")
     asm.fdiv_d(14, 9, 13)  # d14 = alpha_cg = rz / pAp
     asm.dup_2d_elem0(14, 14)  # v14.2d = {alpha_cg, alpha_cg}
-    asm.eor_v16b(15, 15, 15)  # v15 = rz_new (2D)
+    asm.movi_2d_zero(15)  # v15 = rz_new (2D)
     asm.movz(9, 0)
     asm.label("_pcg_upd_l")
     asm.cmp(9, 8)
@@ -1549,7 +1549,7 @@ def emit_phase3_akm_pcg_subroutine(asm: Arm64Asm) -> None:
 
     asm.label("_pcg_done")
     st_s(asm, 24, S_PCG_ITERS)
-    asm.eor_v16b(0, 0, 0)
+    asm.movi_2d_zero(0)
     asm.str_d_reg_lsl3(0, 13, 21)  # psi[F0] = 0.0
 
     # 5. Recover alpha[w] = y_bar_w[w] - (1/Tw) * sum psi[f[k]]
@@ -1567,7 +1567,7 @@ def emit_phase3_akm_pcg_subroutine(asm: Arm64Asm) -> None:
     asm.ldr_w_reg_lsl2(1, 15, 1)  # e
     asm.sub(2, 1, 0)  # tw
     asm.ucvtf_d_x(2, 2)
-    asm.eor_v16b(0, 0, 0)
+    asm.movi_2d_zero(0)
     asm.label("_p3_al_in")
     asm.cmp(0, 1)
     asm.b_cond("hs", "_p3_al_st")
@@ -1591,9 +1591,9 @@ def emit_phase3_akm_pcg_subroutine(asm: Arm64Asm) -> None:
     ld_s(asm, 16, S_PY)
     ld_s(asm, 17, S_RESID)
     # x13 = psi, x14 = alpha, x26 = p_f, x19 = N
-    asm.eor_v16b(8, 8, 8)  # mean_y
-    asm.eor_v16b(9, 9, 9)  # mean_pe
-    asm.eor_v16b(10, 10, 10)  # mean_fe
+    asm.movi_2d_zero(8)  # mean_y
+    asm.movi_2d_zero(9)  # mean_pe
+    asm.movi_2d_zero(10)  # mean_fe
     asm.movz(9, 0)
     asm.label("_p3_m1")
     asm.cmp(9, 19)
@@ -1618,11 +1618,11 @@ def emit_phase3_akm_pcg_subroutine(asm: Arm64Asm) -> None:
     asm.fdiv_d(9, 9, 11)
     asm.fdiv_d(10, 10, 11)
 
-    asm.eor_v16b(12, 12, 12)  # ss_y
-    asm.eor_v16b(13, 13, 13)  # ss_pe
-    asm.eor_v16b(14, 14, 14)  # ss_fe
-    asm.eor_v16b(15, 15, 15)  # ss_ap
-    asm.eor_v16b(16, 16, 16)  # ss_e
+    asm.movi_2d_zero(12)  # ss_y
+    asm.movi_2d_zero(13)  # ss_pe
+    asm.movi_2d_zero(14)  # ss_fe
+    asm.movi_2d_zero(15)  # ss_ap
+    asm.movi_2d_zero(16)  # ss_e
     asm.movz(9, 0)
     asm.label("_p3_m2")
     asm.cmp(9, 19)
@@ -1836,8 +1836,8 @@ def emit_phase4_kss_neon_subroutine(asm: Arm64Asm) -> None:
     asm.csel(14, 14, 11, "hi")  # k0 = max(fi_nz, first_nz[j])
 
     # 4-wide NEON dot product: sum_{k=k0}^{j-1} ci[k] * cj[k]
-    asm.eor_v16b(4, 4, 4)  # acc0 (2D)
-    asm.eor_v16b(5, 5, 5)  # acc1 (2D)
+    asm.movi_2d_zero(4)  # acc0 (2D)
+    asm.movi_2d_zero(5)  # acc1 (2D)
     asm.add(0, 10, 14, shift_lsl=3)  # ptr_ci = &ci[k0]
     asm.add(1, 13, 14, shift_lsl=3)  # ptr_cj = &cj[k0]
     asm.sub(2, 12, 14)  # rem = j - k0 (signed, could be <=0? No, k0 <= j since first_nz[j] <= j and fi_nz <= j!)
@@ -1878,8 +1878,8 @@ def emit_phase4_kss_neon_subroutine(asm: Arm64Asm) -> None:
 
     # Diagonal: ci[i] = sqrt(ci[i] - sum_{k=fi_nz}^{i-1} ci[k]^2)
     asm.label("_chol_diag")
-    asm.eor_v16b(4, 4, 4)
-    asm.eor_v16b(5, 5, 5)
+    asm.movi_2d_zero(4)
+    asm.movi_2d_zero(5)
     asm.add(0, 10, 11, shift_lsl=3)
     asm.sub(2, 9, 11)  # rem = i - fi_nz
     asm.label("_chol_d4")
@@ -2035,7 +2035,7 @@ def emit_phase4_kss_neon_subroutine(asm: Arm64Asm) -> None:
     asm.lsl_imm(0, 0, 4)  # k_off = (i & ~1) * 8
     asm.add(1, 12, 0)
     asm.add(2, 12, 21)
-    asm.eor_v16b(8, 8, 8)
+    asm.movi_2d_zero(8)
     asm.label("_sq_dii")
     asm.cmp(1, 2)
     asm.b_cond("hs", "_sq_dii_d")
@@ -2070,14 +2070,14 @@ def emit_phase4_kss_neon_subroutine(asm: Arm64Asm) -> None:
     asm.add(6, 5, 21)  # ptr_wj3
     asm.sub(7, 21, 0)  # rem_bytes (multiple of 16)
 
-    asm.eor_v16b(8, 8, 8)
-    asm.eor_v16b(9, 9, 9)
-    asm.eor_v16b(10, 10, 10)
-    asm.eor_v16b(11, 11, 11)
-    asm.eor_v16b(12, 12, 12)
-    asm.eor_v16b(13, 13, 13)
-    asm.eor_v16b(14, 14, 14)
-    asm.eor_v16b(15, 15, 15)
+    asm.movi_2d_zero(8)
+    asm.movi_2d_zero(9)
+    asm.movi_2d_zero(10)
+    asm.movi_2d_zero(11)
+    asm.movi_2d_zero(12)
+    asm.movi_2d_zero(13)
+    asm.movi_2d_zero(14)
+    asm.movi_2d_zero(15)
 
     # 2x4 NEON microkernel unrolled k += 4 (32 bytes per row, 16 fmla.2d = 32 FP64 FMAs/iter!)
     asm.label("_sq_k2x4_u2")
@@ -2168,8 +2168,8 @@ def emit_phase4_kss_neon_subroutine(asm: Arm64Asm) -> None:
     asm.add(3, 26, 3)
     asm.add(3, 3, 0)
     asm.sub(7, 21, 0)
-    asm.eor_v16b(8, 8, 8)
-    asm.eor_v16b(12, 12, 12)
+    asm.movi_2d_zero(8)
+    asm.movi_2d_zero(12)
     asm.label("_sq_k2x1")
     asm.cbz(7, "_sq_k2x1_d")
     asm.ldr_q_post(0, 1, 16)
@@ -2228,8 +2228,8 @@ def emit_phase4_kss_neon_subroutine(asm: Arm64Asm) -> None:
     asm.add(0, 25, 0)  # Q[i]
     asm.mov(1, 22)  # nf
     asm.mov(2, 21)  # rem_bytes = ld_bytes
-    asm.eor_v16b(4, 4, 4)
-    asm.eor_v16b(5, 5, 5)
+    asm.movi_2d_zero(4)
+    asm.movi_2d_zero(5)
     asm.label("_qm_j")
     asm.cbz(2, "_qm_jd")
     asm.ldp_q_post(0, 1, 0, 32)
@@ -2250,12 +2250,12 @@ def emit_phase4_kss_neon_subroutine(asm: Arm64Asm) -> None:
     asm.label("_p4_workers")
     # Callee-saved scalar accumulators in FP registers d16-d23 (preserved across our own loop, no bl!)
     # d14 = invN
-    asm.eor_v16b(16, 16, 16)  # d16 = bias_fe
-    asm.eor_v16b(17, 17, 17)  # d17 = bias_cov
-    asm.eor_v16b(18, 18, 18)  # d18 = bias_pe
+    asm.movi_2d_zero(16)  # d16 = bias_fe
+    asm.movi_2d_zero(17)  # d17 = bias_cov
+    asm.movi_2d_zero(18)  # d18 = bias_pe
     asm.ldr_d_lit(19, "_k4_one")  # d19 = pii_min = 1.0
-    asm.eor_v16b(20, 20, 20)  # d20 = pii_max = 0.0
-    asm.eor_v16b(21, 21, 21)  # d21 = pii_sum = 0.0
+    asm.movi_2d_zero(20)  # d20 = pii_max = 0.0
+    asm.movi_2d_zero(21)  # d21 = pii_sum = 0.0
 
     # Registers during worker loop:
     # x19 = F0, x20 = W, x21 = ld_bytes, x22 = nf, x23 = qm, x24 = inv_perm, x25 = Q, x26 = p_f
@@ -2349,17 +2349,17 @@ def emit_phase4_kss_neon_subroutine(asm: Arm64Asm) -> None:
     asm.add(10, 25, 10)  # x10 = q2 = Q[j2]
 
     # q11 (d0), q22 (d1), q12 (d2) — note row F0 of Q is zero, and Q[j, F0] might be out of F0 so guard j < F0!
-    asm.eor_v16b(0, 0, 0)
+    asm.movi_2d_zero(0)
     asm.cmp(6, 19)
     asm.b_cond("hs", "_kw_q11_d")
     asm.ldr_d_reg_lsl3(0, 8, 6)
     asm.label("_kw_q11_d")
-    asm.eor_v16b(1, 1, 1)
+    asm.movi_2d_zero(1)
     asm.cmp(7, 19)
     asm.b_cond("hs", "_kw_q22_d")
     asm.ldr_d_reg_lsl3(1, 10, 7)
     asm.label("_kw_q22_d")
-    asm.eor_v16b(2, 2, 2)
+    asm.movi_2d_zero(2)
     asm.cmp(6, 19)
     asm.b_cond("hs", "_kw_q12_d")
     asm.cmp(7, 19)
@@ -2391,10 +2391,10 @@ def emit_phase4_kss_neon_subroutine(asm: Arm64Asm) -> None:
     asm.mov(1, 10)  # ptr_q2
     asm.mov(2, 22)  # ptr_nf
     asm.mov(11, 21)  # rem_bytes = ld_bytes (mult of 32!)
-    asm.eor_v16b(8, 8, 8)  # s1_a
-    asm.eor_v16b(9, 9, 9)  # s2_a
-    asm.eor_v16b(10, 10, 10)  # s1_b
-    asm.eor_v16b(11, 11, 11)  # s2_b
+    asm.movi_2d_zero(8)  # s1_a
+    asm.movi_2d_zero(9)  # s2_a
+    asm.movi_2d_zero(10)  # s1_b
+    asm.movi_2d_zero(11)  # s2_b
 
     asm.label("_kw_neon")
     asm.cbz(11, "_kw_neon_d")
@@ -2479,7 +2479,7 @@ def emit_phase4_kss_neon_subroutine(asm: Arm64Asm) -> None:
     ld_s(asm, 4, S_PTILDE)
 
     # Zero qbar[0..ld-1]
-    asm.eor_v16b(0, 0, 0)
+    asm.movi_2d_zero(0)
     asm.mov(5, 3)
     asm.add(6, 3, 21)
     asm.label("_gt2_zq")
@@ -2545,8 +2545,8 @@ def emit_phase4_kss_neon_subroutine(asm: Arm64Asm) -> None:
     asm.mov(10, 4)  # ptilde
     asm.mov(11, 22)  # nf
     asm.mov(12, 21)  # rem_bytes
-    asm.eor_v16b(8, 8, 8)  # s1
-    asm.eor_v16b(9, 9, 9)  # s2
+    asm.movi_2d_zero(8)  # s1
+    asm.movi_2d_zero(9)  # s2
     asm.label("_gt2_pt_l")
     asm.cbz(12, "_gt2_pt_d")
     asm.ldr_q_post(0, 8, 16)
@@ -2565,7 +2565,7 @@ def emit_phase4_kss_neon_subroutine(asm: Arm64Asm) -> None:
     asm.faddp_d(9, 9)  # d9 = s2
 
     # fbar_dot = inv_tw * sum_{m=s..e-1} (fm < F0 ? ptilde[fm] : 0)
-    asm.eor_v16b(10, 10, 10)  # fbar_dot
+    asm.movi_2d_zero(10)  # fbar_dot
     asm.mov(9, 0)  # m = s
     asm.label("_gt2_fb")
     asm.cmp(9, 1)
@@ -2583,7 +2583,7 @@ def emit_phase4_kss_neon_subroutine(asm: Arm64Asm) -> None:
     asm.label("_gt2_fb_d")
     asm.fmul_d(10, 10, 22)  # d10 = fbar_dot
 
-    asm.eor_v16b(0, 0, 0)  # pt_fk
+    asm.movi_2d_zero(0)  # pt_fk
     asm.cmp(7, 19)
     asm.b_cond("hs", "_gt2_ptfk_d")
     asm.ldr_d_reg_lsl3(0, 4, 7)

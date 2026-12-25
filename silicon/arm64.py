@@ -755,8 +755,12 @@ class Arm64Asm:
     # ---------------- NEON 128-bit FP64 SIMD (2x double per vector register) ----------------
 
     def eor_v16b(self, vd: int, vn: int, vm: int) -> None:
-        """EOR Vd.16B, Vn.16B, Vm.16B (zero a 128-bit NEON register with vd==vn==vm)."""
+        """EOR Vd.16B, Vn.16B, Vm.16B (bitwise XOR; prefer movi_2d_zero for zeroing to break RAW dependencies)."""
         self.emit(0x6E201C00 | (_check_reg(vm) << 16) | (_check_reg(vn) << 5) | _check_reg(vd))
+
+    def movi_2d_zero(self, vd: int) -> None:
+        """MOVI Vd.2D, #0 (dependency-breaking 128-bit zero idiom on Apple Silicon)."""
+        self.emit(0x6F00E400 | _check_reg(vd))
 
     def and_v16b(self, vd: int, vn: int, vm: int) -> None:
         """AND Vd.16B, Vn.16B, Vm.16B."""
